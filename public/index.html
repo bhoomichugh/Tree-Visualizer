@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BFHL Tree Visualizer</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0; min-height: 100vh; padding: 2rem; }
+    h1 { font-size: 1.8rem; font-weight: 600; color: #a78bfa; margin-bottom: 0.5rem; }
+    p.sub { color: #94a3b8; margin-bottom: 2rem; font-size: 0.95rem; }
+    .card { background: #1e293b; border-radius: 12px; padding: 1.5rem; margin-bottom: 1.5rem; border: 1px solid #334155; }
+    textarea { width: 100%; height: 140px; background: #0f172a; color: #e2e8f0; border: 1px solid #475569; border-radius: 8px; padding: 1rem; font-size: 0.9rem; resize: vertical; }
+    textarea:focus { outline: none; border-color: #a78bfa; }
+    button { background: #7c3aed; color: white; border: none; padding: 0.75rem 2rem; border-radius: 8px; font-size: 1rem; font-weight: 500; cursor: pointer; transition: background 0.2s; }
+    button:hover { background: #6d28d9; }
+    button:disabled { background: #475569; cursor: not-allowed; }
+    .error { background: #450a0a; border: 1px solid #7f1d1d; color: #fca5a5; border-radius: 8px; padding: 1rem; margin-bottom: 1rem; }
+    .tree-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 1rem; }
+    .tree-card { background: #0f172a; border-radius: 10px; padding: 1.25rem; border: 1px solid #334155; }
+    .tree-card.cycle { border-color: #dc2626; }
+    .tree-card h3 { font-size: 1rem; font-weight: 600; margin-bottom: 0.75rem; }
+    .tree-card h3 .root-badge { background: #7c3aed; color: white; border-radius: 6px; padding: 2px 10px; font-size: 0.85rem; }
+    .cycle-badge { background: #dc2626; color: white; border-radius: 6px; padding: 2px 8px; font-size: 0.75rem; margin-left: 8px; }
+    .depth-badge { background: #0284c7; color: white; border-radius: 6px; padding: 2px 8px; font-size: 0.75rem; margin-left: 8px; }
+    .tree-view { font-family: monospace; font-size: 0.85rem; color: #94a3b8; white-space: pre; overflow-x: auto; }
+    .tag-list { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+    .tag { background: #334155; color: #e2e8f0; padding: 3px 10px; border-radius: 6px; font-size: 0.85rem; font-family: monospace; }
+    .tag.invalid { background: #450a0a; color: #fca5a5; }
+    .tag.dup { background: #451a03; color: #fcd34d; }
+    .summary-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; }
+    .summary-item { text-align: center; }
+    .summary-item .val { font-size: 2rem; font-weight: 700; color: #a78bfa; }
+    .summary-item .lbl { font-size: 0.8rem; color: #94a3b8; margin-top: 4px; }
+    .label { font-size: 0.8rem; font-weight: 600; color: #64748b; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 0.75rem; }
+    .hint { color: #64748b; font-size: 0.8rem; margin-top: 0.5rem; }
+    #output { display: none; }
+  </style>
+</head>
+<body>
+  <h1>🌳 BFHL Tree Visualizer</h1>
+  <p class="sub">Enter node edges like A->B, B->C separated by commas or new lines</p>
+
+  <div class="card">
+    <div class="label">Input</div>
+    <textarea id="input" placeholder="A->B, A->C, B->D, C->E, X->Y, Y->Z, Z->X"></textarea>
+    <p class="hint">Separate entries with commas or new lines. Single uppercase letters only (e.g. A->B).</p>
+    <br>
+    <button id="btn" onclick="submit()">Analyze Trees</button>
+  </div>
+
+  <div id="error" class="error" style="display:none"></div>
+
+  <div id="output">
+    <div class="card">
+      <div class="label">Summary</div>
+      <div class="summary-grid">
+        <div class="summary-item"><div class="val" id="s-trees">0</div><div class="lbl">Valid Trees</div></div>
+        <div class="summary-item"><div class="val" id="s-cycles">0</div><div class="lbl">Cyclic Groups</div></div>
+        <div class="summary-item"><div class="val" id="s-root">—</div><div class="lbl">Largest Tree Root</div></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="label">Hierarchies</div>
+      <div class="tree-grid" id="trees"></div>
+    </div>
+
+    <div class="card" id="inv-card">
+      <div class="label">Invalid Entries</div>
+      <div class="tag-list" id="inv-list"></div>
+    </div>
+
+    <div class="card" id="dup-card">
+      <div class="label">Duplicate Edges</div>
+      <div class="tag-list" id="dup-list"></div>
+    </div>
+  </div>
+
+  <script>
+    const API_URL = '/bfhl';
+
+    async function submit() {
+      const raw = document.getElementById('input').value.trim();
+      const btn = document.getElementById('btn');
+      const errEl = document.getElementById('error');
+
+      if (!raw) return;
+
+      const data = raw.split(/[\n,]+/).map(s => s.trim()).filter(Boolean);
+
+      btn.disabled = true;
+      btn.textContent = 'Analyzing...';
+      errEl.style.display = 'none';
+      document.getElementById('output').style.display = 'none';
+
+      try {
+        const res = await fetch(API_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ data })
+        });
+
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        renderOutput(json);
+        document.getElementById('output').style.display = 'block';
+      } catch (err) {
+        errEl.textContent = '❌ API call failed: ' + err.message;
+        errEl.style.display = 'block';
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Analyze Trees';
+      }
+    }
+
+    function renderOutput(json) {
+      document.getElementById('s-trees').textContent = json.summary.total_trees;
+      document.getElementById('s-cycles').textContent = json.summary.total_cycles;
+      document.getElementById('s-root').textContent = json.summary.largest_tree_root || '—';
+
+      const treesEl = document.getElementById('trees');
+      treesEl.innerHTML = '';
+      for (const h of json.hierarchies) {
+        const div = document.createElement('div');
+        div.className = 'tree-card' + (h.has_cycle ? ' cycle' : '');
+        let badges = `<span class="root-badge">${h.root}</span>`;
+        if (h.has_cycle) badges += `<span class="cycle-badge">cycle</span>`;
+        else badges += `<span class="depth-badge">depth ${h.depth}</span>`;
+        div.innerHTML = `<h3>${badges}</h3><div class="tree-view">${formatTree(h.tree, h.root)}</div>`;
+        treesEl.appendChild(div);
+      }
+
+      renderTags('inv-list', json.invalid_entries, 'invalid');
+      renderTags('dup-list', json.duplicate_edges, 'dup');
+      document.getElementById('inv-card').style.display = json.invalid_entries.length ? 'block' : 'none';
+      document.getElementById('dup-card').style.display = json.duplicate_edges.length ? 'block' : 'none';
+    }
+
+    function formatTree(tree, node, prefix = '', isLast = true) {
+      if (!tree || !tree[node]) return node + '\n  (cycle — no tree)';
+      let result = node;
+      const kids = Object.keys(tree[node]);
+      kids.forEach((child, i) => {
+        const last = i === kids.length - 1;
+        result += '\n' + prefix + (last ? '└── ' : '├── ') + formatTree(tree[node], child, prefix + (last ? '    ' : '│   '), last);
+      });
+      return result;
+    }
+
+    function renderTags(elId, items, cls) {
+      const el = document.getElementById(elId);
+      el.innerHTML = items.map(i => `<span class="tag ${cls}">${i}</span>`).join('');
+    }
+
+    document.getElementById('input').addEventListener('keydown', e => {
+      if (e.key === 'Enter' && e.ctrlKey) submit();
+    });
+  </script>
+</body>
+</html>
